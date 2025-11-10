@@ -1,9 +1,43 @@
 import { z } from "zod";
-import { RequestHandlerExtra } from "@modelcontextprotocol/sdk/dist/esm/shared/protocol.js";
 import {
   AthenaQueryClient,
   QueryResult,
 } from "../../core/aws/athena-client.js";
+
+const paramSchema = {
+  query: z.string().describe("SQL query to execute"),
+  database: z
+    .string()
+    .optional()
+    .nullable()
+    .describe("Database to query (optional, uses default if not specified)"),
+  catalog: z
+    .string()
+    .optional()
+    .nullable()
+    .describe(
+      "Catalog (Data source) to query (optional, uses AwsDataCatalog if not specified)"
+    ),
+  region: z
+    .string()
+    .optional()
+    .nullable()
+    .describe("AWS region (optional, uses default if not specified)"),
+  format: z
+    .enum(["json", "table", "csv"])
+    .optional()
+    .nullable()
+    .describe("Result format (json, table, or csv)"),
+  profile: z
+    .string()
+    .optional()
+    .nullable()
+    .describe(
+      "AWS profile name to use from shared credentials file (optional)"
+    ),
+};
+
+const zodParamSchema = z.object(paramSchema);
 
 /**
  * Tool for executing SQL queries against Amazon Athena
@@ -13,43 +47,15 @@ export const QueryAthenaTool = {
   description: "Execute SQL queries against Amazon Athena and retrieve results",
 
   // Define the parameter schema using zod
-  paramSchema: {
-    query: z.string().describe("SQL query to execute"),
-    database: z
-      .string()
-      .optional()
-      .describe("Database to query (optional, uses default if not specified)"),
-    region: z
-      .string()
-      .optional()
-      .describe("AWS region (optional, uses default if not specified)"),
-    format: z
-      .enum(["json", "table", "csv"])
-      .optional()
-      .describe("Result format (json, table, or csv)"),
-    profile: z
-      .string()
-      .optional()
-      .describe(
-        "AWS profile name to use from shared credentials file (optional)"
-      ),
-  },
+  paramSchema,
 
   // Callback function that executes when the tool is invoked
-  cb: async (
-    args: {
-      query: string;
-      database?: string;
-      region?: string;
-      format?: "json" | "table" | "csv";
-      profile?: string;
-    },
-    extra: RequestHandlerExtra
-  ) => {
+  cb: async (args: z.infer<typeof zodParamSchema>) => {
     try {
       // Get configuration from environment variables or use defaults
       const region = args.region || process.env.AWS_REGION || "us-east-1";
       const workGroup = process.env.ATHENA_WORKGROUP || "primary";
+      const catalog = process.env.ATHENA_CATALOG || "AwsDataCatalog";
       const outputLocation =
         process.env.ATHENA_OUTPUT_LOCATION || "s3://aws-athena-query-results/";
       const database =
@@ -57,20 +63,13 @@ export const QueryAthenaTool = {
       const format = args.format || "csv";
       const profile = args.profile || process.env.AWS_PROFILE;
 
-      console.log(
-        `Executing Athena query in ${region} on database ${database}`
-      );
-      if (profile) {
-        console.log(`Using AWS profile: ${profile}`);
-      }
-      console.log(`Query: ${args.query}`);
-
       // Create Athena client
       const athenaClient = new AthenaQueryClient(
         region,
         workGroup,
         outputLocation,
         database,
+        catalog,
         profile
       );
 
@@ -89,8 +88,6 @@ export const QueryAthenaTool = {
         ],
       };
     } catch (error) {
-      console.error("Error executing Athena query:", error);
-
       return {
         content: [
           {

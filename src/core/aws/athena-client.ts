@@ -7,7 +7,7 @@ import {
   ColumnInfo,
   Datum,
   GetQueryExecutionCommandOutput,
-  GetQueryResultsCommandOutput
+  GetQueryResultsCommandOutput,
 } from "@aws-sdk/client-athena";
 import { fromIni } from "@aws-sdk/credential-providers";
 
@@ -20,6 +20,7 @@ export class AthenaQueryClient {
   private workGroup: string;
   private outputLocation: string;
   private database: string;
+  private catalog: string;
 
   /**
    * Creates a new AthenaQueryClient
@@ -28,6 +29,7 @@ export class AthenaQueryClient {
    * @param workGroup Athena workgroup to use
    * @param outputLocation S3 location for query results
    * @param database Default database to query
+   * @param catalog Default catalog (data source) to query
    * @param profile Optional AWS profile name to use from shared credentials file
    */
   constructor(
@@ -35,27 +37,26 @@ export class AthenaQueryClient {
     workGroup: string,
     outputLocation: string,
     database: string,
+    catalog: string,
     profile?: string
   ) {
     const clientConfig: any = { region };
-    
+
     // If a profile is specified, use credentials from the shared credentials file
     if (profile) {
       clientConfig.credentials = fromIni({ profile });
-      console.log(`Using AWS profile: ${profile}`);
-    } else {
-      console.log('Using default AWS credentials provider chain');
     }
-    
+
     this.client = new AthenaClient(clientConfig);
     this.workGroup = workGroup;
     this.outputLocation = outputLocation;
     this.database = database;
+    this.catalog = catalog;
   }
 
   /**
    * Executes a query and waits for it to complete
-   * 
+   *
    * @param query SQL query to execute
    * @returns Query results as an array of objects
    */
@@ -63,28 +64,32 @@ export class AthenaQueryClient {
     try {
       // Start the query execution
       const queryExecutionId = await this.startQueryExecution(query);
-      
+
       // Wait for the query to complete
-      const queryExecution = await this.waitForQueryToComplete(queryExecutionId);
-      
+      const queryExecution = await this.waitForQueryToComplete(
+        queryExecutionId
+      );
+
       // Check if the query failed
-      if (queryExecution.QueryExecution?.Status?.State === QueryExecutionState.FAILED) {
+      if (
+        queryExecution.QueryExecution?.Status?.State ===
+        QueryExecutionState.FAILED
+      ) {
         throw new Error(
           `Query failed: ${queryExecution.QueryExecution.Status.StateChangeReason}`
         );
       }
-      
+
       // Get the query results
       return await this.getQueryResults(queryExecutionId);
     } catch (error) {
-      console.error("Error executing Athena query:", error);
       throw error;
     }
   }
 
   /**
    * Starts a query execution
-   * 
+   *
    * @param query SQL query to execute
    * @returns Query execution ID
    */
@@ -92,26 +97,27 @@ export class AthenaQueryClient {
     const command = new StartQueryExecutionCommand({
       QueryString: query,
       QueryExecutionContext: {
-        Database: this.database
+        Database: this.database,
+        Catalog: this.catalog,
       },
       ResultConfiguration: {
-        OutputLocation: this.outputLocation
+        OutputLocation: this.outputLocation,
       },
-      WorkGroup: this.workGroup
+      WorkGroup: this.workGroup,
     });
 
     const response = await this.client.send(command);
-    
+
     if (!response.QueryExecutionId) {
       throw new Error("Failed to start query execution");
     }
-    
+
     return response.QueryExecutionId;
   }
 
   /**
    * Waits for a query to complete
-   * 
+   *
    * @param queryExecutionId Query execution ID
    * @returns Query execution details
    */
@@ -119,7 +125,7 @@ export class AthenaQueryClient {
     queryExecutionId: string
   ): Promise<GetQueryExecutionCommandOutput> {
     const command = new GetQueryExecutionCommand({
-      QueryExecutionId: queryExecutionId
+      QueryExecutionId: queryExecutionId,
     });
 
     let queryExecution;
@@ -141,7 +147,7 @@ export class AthenaQueryClient {
 
       if (status !== QueryExecutionState.SUCCEEDED) {
         // Wait before polling again
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     } while (status !== QueryExecutionState.SUCCEEDED);
 
@@ -150,31 +156,39 @@ export class AthenaQueryClient {
 
   /**
    * Gets the results of a completed query
-   * 
+   *
    * @param queryExecutionId Query execution ID
    * @returns Query results
    */
-  private async getQueryResults(queryExecutionId: string): Promise<QueryResult> {
+  private async getQueryResults(
+    queryExecutionId: string
+  ): Promise<QueryResult> {
     const command = new GetQueryResultsCommand({
-      QueryExecutionId: queryExecutionId
+      QueryExecutionId: queryExecutionId,
     });
 
     const response = await this.client.send(command);
-    
+
     return this.processQueryResults(response);
   }
 
   /**
    * Processes query results into a more usable format
-   * 
+   *
    * @param response Raw query results
    * @returns Processed query results
    */
-  private processQueryResults(response: GetQueryResultsCommandOutput): QueryResult {
-    if (!response.ResultSet || !response.ResultSet.Rows || !response.ResultSet.ResultSetMetadata) {
+  private processQueryResults(
+    response: GetQueryResultsCommandOutput
+  ): QueryResult {
+    if (
+      !response.ResultSet ||
+      !response.ResultSet.Rows ||
+      !response.ResultSet.ResultSetMetadata
+    ) {
       return {
         columns: [],
-        rows: []
+        rows: [],
       };
     }
 
@@ -184,7 +198,7 @@ export class AthenaQueryClient {
     // Extract column names
     const columns = columnInfo.map((col: ColumnInfo) => ({
       name: col.Name || "",
-      type: col.Type || ""
+      type: col.Type || "",
     }));
 
     // Skip the header row (first row contains column names)
@@ -193,7 +207,7 @@ export class AthenaQueryClient {
     // Convert rows to objects
     const processedRows = dataRows.map((row: any) => {
       const rowData: Record<string, any> = {};
-      
+
       if (row.Data) {
         row.Data.forEach((datum: Datum, index: number) => {
           if (index < columns.length) {
@@ -202,13 +216,13 @@ export class AthenaQueryClient {
           }
         });
       }
-      
+
       return rowData;
     });
 
     return {
       columns,
-      rows: processedRows
+      rows: processedRows,
     };
   }
 }
